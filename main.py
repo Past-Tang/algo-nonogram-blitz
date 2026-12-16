@@ -2,6 +2,7 @@ import os
 
 _BL = {1 << i: i for i in range(15)}
 _BITS = tuple(1 << i for i in range(15))
+_UC2 = tuple(i * i for i in range(16))
 
 
 def _simple_boxes(length, clue):
@@ -461,6 +462,9 @@ def solve(R, C, row_clues, col_clues):
                 rdom[r] = nd
                 dirty_r |= b
 
+    wr = [1] * R
+    wc = [1] * C
+
     def prop(rd, cd, ru, cu, rv, dr, dc):
         while dr or dc:
             while dr:
@@ -483,24 +487,32 @@ def solve(R, C, row_clues, col_clues):
                     if not (d & h0[c]):
                         u_rem ^= b
                         rv_r |= b
-                        cu[c] ^= rb
+                        cu_c = cu[c] ^ rb
+                        cu[c] = cu_c
                         cdc = cd[c]
                         nd = cdc & ch1[c][r]
                         if not nd:
+                            wr[r] += 1
+                            wc[c] += 1
                             return False
                         if nd != cdc:
                             cd[c] = nd
-                            dc |= b
+                            if cu_c:
+                                dc |= b
                     elif not (d & h1[c]):
                         u_rem ^= b
-                        cu[c] ^= rb
+                        cu_c = cu[c] ^ rb
+                        cu[c] = cu_c
                         cdc = cd[c]
                         nd = cdc & ch0[c][r]
                         if not nd:
+                            wr[r] += 1
+                            wc[c] += 1
                             return False
                         if nd != cdc:
                             cd[c] = nd
-                            dc |= b
+                            if cu_c:
+                                dc |= b
                 ru[r] = u_rem
                 rv[r] = rv_r
             while dc:
@@ -521,25 +533,33 @@ def solve(R, C, row_clues, col_clues):
                     r = BL[b]
                     if not (d & h0[r]):
                         u_rem ^= b
-                        ru[r] ^= cb
+                        ru_r = ru[r] ^ cb
+                        ru[r] = ru_r
                         rv[r] |= cb
                         rdr = rd[r]
                         nd = rdr & rh1[r][c]
                         if not nd:
+                            wr[r] += 1
+                            wc[c] += 1
                             return False
                         if nd != rdr:
                             rd[r] = nd
-                            dr |= b
+                            if ru_r:
+                                dr |= b
                     elif not (d & h1[r]):
                         u_rem ^= b
-                        ru[r] ^= cb
+                        ru_r = ru[r] ^ cb
+                        ru[r] = ru_r
                         rdr = rd[r]
                         nd = rdr & rh0[r][c]
                         if not nd:
+                            wr[r] += 1
+                            wc[c] += 1
                             return False
                         if nd != rdr:
                             rd[r] = nd
-                            dr |= b
+                            if ru_r:
+                                dr |= b
                 cu[c] = u_rem
         return True
 
@@ -548,52 +568,144 @@ def solve(R, C, row_clues, col_clues):
         if not prop(rdom, cdom, r_unk, c_unk, r_val, dirty_r, 0):
             return None
 
-    stack = [(rdom, cdom, r_unk, c_unk, r_val)]
-    while stack:
-        rd, cd, ru, cu, rv = stack.pop()
-        best_cnt = 10**9
-        best_is_r = True
-        best_i = -1
+    UC2 = _UC2
+    cur = (rdom, cdom, r_unk, c_unk, r_val)
+    stack = []
+    while True:
+        if cur is None:
+            if not stack:
+                return None
+            rd, cd, ru, cu, rv, br, bc, val = stack.pop()
+            rb = BITS[br]
+            cb = BITS[bc]
+            ru[br] ^= cb
+            cu[bc] ^= rb
+            if val:
+                rv[br] |= cb
+                nr = rd[br] & rh1[br][bc]
+                nc = cd[bc] & ch1[bc][br]
+            else:
+                nr = rd[br] & rh0[br][bc]
+                nc = cd[bc] & ch0[bc][br]
+            if not (nr and nc):
+                wr[br] += 1
+                wc[bc] += 1
+                continue
+            rd[br] = nr
+            cd[bc] = nc
+            if not prop(rd, cd, ru, cu, rv, rb, cb):
+                continue
+            cur = (rd, cd, ru, cu, rv)
+
+        rd, cd, ru, cu, rv = cur
+        rcnt = [0] * R
+        rs = [0.0] * R
+        best_sc = 1e18
+        is_r = True
+        bi = -1
         for r in range(R):
-            if ru[r]:
+            u = ru[r]
+            if u:
                 cnt = rd[r].bit_count()
-                if cnt < best_cnt:
-                    best_cnt = cnt
-                    best_is_r = True
-                    best_i = r
-        for c in range(C):
-            if cu[c]:
-                cnt = cd[c].bit_count()
-                if cnt < best_cnt:
-                    best_cnt = cnt
-                    best_is_r = False
-                    best_i = c
-        if best_i == -1:
+                rcnt[r] = cnt
+                sc = cnt / (wr[r] * UC2[u.bit_count()])
+                rs[r] = sc
+                if sc < best_sc:
+                    best_sc = sc
+                    is_r = True
+                    bi = r
+        if bi == -1:
             return rv
 
-        if best_is_r:
-            r = best_i
-            d = rd[r]
-            rb = 1 << r
-            while d:
-                pb = d & -d
-                d ^= pb
-                rd2, cd2, ru2, cu2, rv2 = rd[:], cd[:], ru[:], cu[:], rv[:]
-                rd2[r] = pb
-                if prop(rd2, cd2, ru2, cu2, rv2, rb, 0):
-                    stack.append((rd2, cd2, ru2, cu2, rv2))
+        ccnt = [0] * C
+        cs = [0.0] * C
+        for c in range(C):
+            u = cu[c]
+            if u:
+                cnt = cd[c].bit_count()
+                ccnt[c] = cnt
+                sc = cnt / (wc[c] * UC2[u.bit_count()])
+                cs[c] = sc
+                if sc < best_sc:
+                    best_sc = sc
+                    is_r = False
+                    bi = c
+
+        if is_r:
+            br = bi
+            u = ru[br]
+            bsc = 1e18
+            bc = -1
+            while u:
+                b = u & -u
+                u ^= b
+                c = BL[b]
+                sc = cs[c]
+                if sc < bsc:
+                    bsc = sc
+                    bc = c
         else:
-            c = best_i
-            d = cd[c]
-            cb = 1 << c
-            while d:
-                pb = d & -d
-                d ^= pb
-                rd2, cd2, ru2, cu2, rv2 = rd[:], cd[:], ru[:], cu[:], rv[:]
-                cd2[c] = pb
-                if prop(rd2, cd2, ru2, cu2, rv2, 0, cb):
-                    stack.append((rd2, cd2, ru2, cu2, rv2))
-    return None
+            bc = bi
+            u = cu[bc]
+            bsc = 1e18
+            br = -1
+            while u:
+                b = u & -u
+                u ^= b
+                r = BL[b]
+                sc = rs[r]
+                if sc < bsc:
+                    bsc = sc
+                    br = r
+
+        r1v = (rd[br] & rh1[br][bc]).bit_count()
+        r0v = rcnt[br] - r1v
+        c1v = (cd[bc] & ch1[bc][br]).bit_count()
+        c0v = ccnt[bc] - c1v
+        fv = 1 if r1v * c1v >= r0v * c0v else 0
+
+        rd1, cd1, ru1, cu1, rv1 = rd[:], cd[:], ru[:], cu[:], rv[:]
+        rb = BITS[br]
+        cb = BITS[bc]
+        ru1[br] ^= cb
+        cu1[bc] ^= rb
+        if fv:
+            rv1[br] |= cb
+            nr = rd1[br] & rh1[br][bc]
+            nc = cd1[bc] & ch1[bc][br]
+        else:
+            nr = rd1[br] & rh0[br][bc]
+            nc = cd1[bc] & ch0[bc][br]
+        if nr and nc:
+            rd1[br] = nr
+            cd1[bc] = nc
+            if prop(rd1, cd1, ru1, cu1, rv1, rb, cb):
+                stack.append((rd, cd, ru, cu, rv, br, bc, 1 - fv))
+                cur = (rd1, cd1, ru1, cu1, rv1)
+                continue
+        else:
+            wr[br] += 1
+            wc[bc] += 1
+
+        ru[br] ^= cb
+        cu[bc] ^= rb
+        if not fv:
+            rv[br] |= cb
+            nr = rd[br] & rh1[br][bc]
+            nc = cd[bc] & ch1[bc][br]
+        else:
+            nr = rd[br] & rh0[br][bc]
+            nc = cd[bc] & ch0[bc][br]
+        if nr and nc:
+            rd[br] = nr
+            cd[bc] = nc
+            if prop(rd, cd, ru, cu, rv, rb, cb):
+                cur = (rd, cd, ru, cu, rv)
+                continue
+        else:
+            wr[br] += 1
+            wc[bc] += 1
+        cur = None
 
 
 def _run():
@@ -641,6 +753,7 @@ def _run():
     ofd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | o_bin, 0o666)
     os.write(ofd, out)
     os.close(ofd)
+    os._exit(0)
 
 
 if __name__ == "__main__":
