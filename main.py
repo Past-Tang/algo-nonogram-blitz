@@ -1,5 +1,8 @@
 import os
 
+_BL = {1 << i: i for i in range(15)}
+_BITS = tuple(1 << i for i in range(15))
+
 
 def _simple_boxes(length, clue):
     full = (1 << length) - 1
@@ -25,55 +28,305 @@ def _simple_boxes(length, clue):
 
 
 def _gen_line_bitsets(length, clue, k1, k0):
+    """Reversed-lane single-pass DP directly producing (all_m, has1, has0, f1, f0)."""
     full = (1 << length) - 1
     if not clue:
         if k1:
-            return 0, None, None
-        return 1, [0] * length, [1] * length
+            return 0, None, None, 0, 0
+        return 1, [0] * length, [1] * length, 0, full
+
     k = len(clue)
+    if k == 1:
+        run = clue[0]
+        rb = (1 << run) - 1
+        has1 = [0] * length
+        if not (k1 | k0):
+            cnt = length - run + 1
+            for s in range(cnt):
+                bit = 1 << s
+                for j in range(s, s + run):
+                    has1[j] |= bit
+            all_m = (1 << cnt) - 1
+            return all_m, has1, [all_m ^ h for h in has1], 0, 0
+        cnt = 0
+        for s in range(length - run + 1):
+            m = rb << s
+            if not (k0 & m) and not (k1 & (full ^ m)):
+                bit = 1 << cnt
+                for j in range(s, s + run):
+                    has1[j] |= bit
+                cnt += 1
+        if not cnt:
+            return 0, None, None, 0, 0
+        all_m = (1 << cnt) - 1
+        has0 = [0] * length
+        f1 = 0
+        f0 = 0
+        for j in range(length):
+            h = has1[j]
+            has0[j] = all_m ^ h
+            if h == all_m:
+                f1 |= 1 << j
+            elif not h:
+                f0 |= 1 << j
+        return all_m, has1, has0, f1, f0
+
+    s_clue = 0
+    for c in clue:
+        s_clue += c
+    n = length - s_clue + 1
+    rr = k if k < n - k else n - k
+    stride = 1
+    for i in range(1, rr + 1):
+        stride = stride * (n - rr + i) // i
+
     min_rem = [0] * (k + 1)
     for i in range(k - 1, -1, -1):
         min_rem[i] = clue[i] + (min_rem[i + 1] + 1 if i + 1 < k else 0)
-    pats = []
+    min_pre = [0] * k
+    acc = 0
+    for i in range(k):
+        min_pre[i] = acc
+        acc += clue[i] + 1
 
-    def rec(idx, pos, cur):
-        if idx == k:
-            if not (k1 & (full ^ ((1 << pos) - 1))):
-                pats.append(cur)
-            return
-        run = clue[idx]
-        max_s = length - min_rem[idx]
-        rb = (1 << run) - 1
-        for s in range(pos, max_s + 1):
-            if s > pos and (k1 & (((1 << s) - 1) ^ ((1 << pos) - 1))):
-                break
-            m = rb << s
-            if not (k0 & m):
-                nxt = s + run
-                if nxt < length:
-                    if not (k1 & (1 << nxt)):
-                        rec(idx + 1, nxt + 1, cur | m)
+    if not (k1 | k0):
+        run = clue[k - 1]
+        r1_m = 1
+        for _ in range(run - 1):
+            r1_m = (r1_m << stride) | 1
+        nxt_c = [0] * (length + 2)
+        nxt_H = [0] * (length + 2)
+        c_prev = 0
+        H_prev = 0
+        sh_cur = 0
+        for pos in range(length - run, min_pre[k - 1] - 1, -1):
+            H_prev |= r1_m << (sh_cur + c_prev)
+            c_prev += 1
+            sh_cur += stride
+            nxt_c[pos] = c_prev
+            nxt_H[pos] = H_prev
+
+        for idx in range(k - 2, 0, -1):
+            run = clue[idx]
+            cur_c = [0] * (length + 2)
+            cur_H = [0] * (length + 2)
+            c_prev = 0
+            H_prev = 0
+            start_pos = length - min_rem[idx]
+            sh_cur = (length - start_pos - run) * stride
+            for pos in range(start_pos, min_pre[idx] - 1, -1):
+                np = pos + run + 1
+                cB = nxt_c[np]
+                m = (1 << cB) - 1
+                if run == 1:
+                    b_val = nxt_H[np] | (m << sh_cur)
+                elif run == 2:
+                    b_val = nxt_H[np] | ((m | (m << stride)) << sh_cur)
+                elif run == 3:
+                    b_val = nxt_H[np] | ((m | (m << stride) | (m << (stride + stride))) << sh_cur)
                 else:
-                    rec(idx + 1, nxt, cur | m)
+                    res = 0
+                    cur_m = m
+                    r_rem = run
+                    sh = stride
+                    while r_rem:
+                        if r_rem & 1:
+                            res = (res << sh) | cur_m
+                        r_rem >>= 1
+                        if r_rem:
+                            cur_m |= cur_m << sh
+                            sh <<= 1
+                    b_val = nxt_H[np] | (res << sh_cur)
+                H_prev |= b_val << c_prev
+                c_prev += cB
+                sh_cur += stride
+                cur_c[pos] = c_prev
+                cur_H[pos] = H_prev
+            nxt_c = cur_c
+            nxt_H = cur_H
 
-    rec(0, 0, 0)
-    cnt = len(pats)
-    if not cnt:
-        return 0, None, None
-    all_m = (1 << cnt) - 1
+        run = clue[0]
+        c_prev = 0
+        H_prev = 0
+        start_pos = length - min_rem[0]
+        sh_cur = (length - start_pos - run) * stride
+        for pos in range(start_pos, -1, -1):
+            np = pos + run + 1
+            cB = nxt_c[np]
+            m = (1 << cB) - 1
+            if run == 1:
+                b_val = nxt_H[np] | (m << sh_cur)
+            elif run == 2:
+                b_val = nxt_H[np] | ((m | (m << stride)) << sh_cur)
+            elif run == 3:
+                b_val = nxt_H[np] | ((m | (m << stride) | (m << (stride + stride))) << sh_cur)
+            else:
+                res = 0
+                cur_m = m
+                r_rem = run
+                sh = stride
+                while r_rem:
+                    if r_rem & 1:
+                        res = (res << sh) | cur_m
+                    r_rem >>= 1
+                    if r_rem:
+                        cur_m |= cur_m << sh
+                        sh <<= 1
+                b_val = nxt_H[np] | (res << sh_cur)
+            H_prev |= b_val << c_prev
+            c_prev += cB
+            sh_cur += stride
+
+        all_m = (1 << c_prev) - 1
+        H0 = H_prev
+        has1 = [0] * length
+        has0 = [0] * length
+        for j in range(length - 1, -1, -1):
+            h = H0 & all_m
+            has1[j] = h
+            has0[j] = all_m ^ h
+            H0 >>= stride
+        return all_m, has1, has0, 0, 0
+
+    last1 = k1.bit_length()
+    run = clue[k - 1]
+    rb = (1 << run) - 1
+    r1_m = 1
+    for _ in range(run - 1):
+        r1_m = (r1_m << stride) | 1
+    nxt_c = [0] * (length + 2)
+    nxt_H = [0] * (length + 2)
+    c_prev = 0
+    H_prev = 0
+    for pos in range(length - run, min_pre[k - 1] - 1, -1):
+        if k1 & (1 << pos):
+            c_prev = 0
+            H_prev = 0
+        end = pos + run
+        if end >= last1 and not (k0 & (rb << pos)):
+            b_val = r1_m << ((length - end) * stride)
+            if c_prev:
+                H_prev |= b_val << c_prev
+                c_prev += 1
+            else:
+                H_prev = b_val
+                c_prev = 1
+        nxt_c[pos] = c_prev
+        nxt_H[pos] = H_prev
+
+    for idx in range(k - 2, 0, -1):
+        run = clue[idx]
+        rb = (1 << run) - 1
+        cur_c = [0] * (length + 2)
+        cur_H = [0] * (length + 2)
+        c_prev = 0
+        H_prev = 0
+        for pos in range(length - min_rem[idx], min_pre[idx] - 1, -1):
+            if k1 & (1 << pos):
+                c_prev = 0
+                H_prev = 0
+            end = pos + run
+            if not (k0 & (rb << pos)) and not (k1 & (1 << end)):
+                np = end + 1
+                cB = nxt_c[np]
+                if cB:
+                    m = (1 << cB) - 1
+                    base_sh = (length - end) * stride
+                    if run == 1:
+                        b_val = nxt_H[np] | (m << base_sh)
+                    elif run == 2:
+                        b_val = nxt_H[np] | ((m | (m << stride)) << base_sh)
+                    elif run == 3:
+                        b_val = nxt_H[np] | ((m | (m << stride) | (m << (stride + stride))) << base_sh)
+                    else:
+                        res = 0
+                        cur_m = m
+                        r_rem = run
+                        sh = stride
+                        while r_rem:
+                            if r_rem & 1:
+                                res = (res << sh) | cur_m
+                            r_rem >>= 1
+                            if r_rem:
+                                cur_m |= cur_m << sh
+                                sh <<= 1
+                        b_val = nxt_H[np] | (res << base_sh)
+                    if c_prev:
+                        H_prev |= b_val << c_prev
+                        c_prev += cB
+                    else:
+                        H_prev = b_val
+                        c_prev = cB
+            cur_c[pos] = c_prev
+            cur_H[pos] = H_prev
+        nxt_c = cur_c
+        nxt_H = cur_H
+
+    run = clue[0]
+    rb = (1 << run) - 1
+    c_prev = 0
+    H_prev = 0
+    for pos in range(length - min_rem[0], -1, -1):
+        if k1 & (1 << pos):
+            c_prev = 0
+            H_prev = 0
+        end = pos + run
+        if not (k0 & (rb << pos)) and not (k1 & (1 << end)):
+            np = end + 1
+            cB = nxt_c[np]
+            if cB:
+                m = (1 << cB) - 1
+                base_sh = (length - end) * stride
+                if run == 1:
+                    b_val = nxt_H[np] | (m << base_sh)
+                elif run == 2:
+                    b_val = nxt_H[np] | ((m | (m << stride)) << base_sh)
+                elif run == 3:
+                    b_val = nxt_H[np] | ((m | (m << stride) | (m << (stride + stride))) << base_sh)
+                else:
+                    res = 0
+                    cur_m = m
+                    r_rem = run
+                    sh = stride
+                    while r_rem:
+                        if r_rem & 1:
+                            res = (res << sh) | cur_m
+                        r_rem >>= 1
+                        if r_rem:
+                            cur_m |= cur_m << sh
+                            sh <<= 1
+                    b_val = nxt_H[np] | (res << base_sh)
+                if c_prev:
+                    H_prev |= b_val << c_prev
+                    c_prev += cB
+                else:
+                    H_prev = b_val
+                    c_prev = cB
+
+    tot = c_prev
+    if not tot:
+        return 0, None, None, 0, 0
+    H0 = H_prev
+    all_m = (1 << tot) - 1
     has1 = [0] * length
-    for idx, p in enumerate(pats):
-        bit = 1 << idx
-        x = p
-        while x:
-            b = x & -x
-            has1[b.bit_length() - 1] |= bit
-            x ^= b
-    has0 = [all_m ^ h for h in has1]
-    return all_m, has1, has0
+    has0 = [0] * length
+    f1 = 0
+    f0 = 0
+    for j in range(length - 1, -1, -1):
+        h = H0 & all_m
+        has1[j] = h
+        has0[j] = all_m ^ h
+        if h == all_m:
+            f1 |= 1 << j
+        elif not h:
+            f0 |= 1 << j
+        H0 >>= stride
+    return all_m, has1, has0, f1, f0
 
 
 def solve(R, C, row_clues, col_clues):
+    BL = _BL
+    BITS = _BITS
     full_r = (1 << C) - 1
     full_c = (1 << R) - 1
     r1 = [0] * R
@@ -86,139 +339,214 @@ def solve(R, C, row_clues, col_clues):
         if m1 or m0:
             r1[r] |= m1
             r0[r] |= m0
-            rb = 1 << r
+            rb = BITS[r]
             x = m1
             while x:
                 b = x & -x
                 x ^= b
-                c1[b.bit_length() - 1] |= rb
+                c1[BL[b]] |= rb
             x = m0
             while x:
                 b = x & -x
                 x ^= b
-                c0[b.bit_length() - 1] |= rb
+                c0[BL[b]] |= rb
 
     for c in range(C):
         m1, m0 = _simple_boxes(R, col_clues[c])
         if m1 or m0:
             c1[c] |= m1
             c0[c] |= m0
-            cb = 1 << c
+            cb = BITS[c]
             x = m1
             while x:
                 b = x & -x
                 x ^= b
-                r1[b.bit_length() - 1] |= cb
+                r1[BL[b]] |= cb
             x = m0
             while x:
                 b = x & -x
                 x ^= b
-                r0[b.bit_length() - 1] |= cb
+                r0[BL[b]] |= cb
 
     r_unk = [full_r ^ (r1[r] | r0[r]) for r in range(R)]
     if not any(r_unk):
         return r1
-    c_unk = [full_c ^ (c1[c] | c0[c]) for c in range(C)]
 
+    cache = {}
     rdom = [0] * R
     rh1 = [None] * R
     rh0 = [None] * R
     for r in range(R):
-        if r_unk[r]:
-            am, h1, h0 = _gen_line_bitsets(C, row_clues[r], r1[r], r0[r])
-            if not am:
-                return None
-            rdom[r] = am
-            rh1[r] = h1
-            rh0[r] = h0
+        u = r_unk[r]
+        if not u:
+            continue
+        key = (C, tuple(row_clues[r]), r1[r], r0[r])
+        v = cache.get(key)
+        if v is None:
+            v = _gen_line_bitsets(C, row_clues[r], r1[r], r0[r])
+            cache[key] = v
+        am, h1, h0, f1, f0 = v
+        if not am:
+            return None
+        rdom[r] = am
+        rh1[r] = h1
+        rh0[r] = h0
+        n1 = f1 & u
+        n0 = f0 & u
+        if n1 or n0:
+            r_unk[r] = u ^ (n1 | n0)
+            r1[r] |= n1
+            r0[r] |= n0
+            rb = BITS[r]
+            x = n1
+            while x:
+                b = x & -x
+                x ^= b
+                c1[BL[b]] |= rb
+            x = n0
+            while x:
+                b = x & -x
+                x ^= b
+                c0[BL[b]] |= rb
 
+    if not any(r_unk):
+        return r1
+
+    c_unk = [full_c ^ (c1[c] | c0[c]) for c in range(C)]
     cdom = [0] * C
     ch1 = [None] * C
     ch0 = [None] * C
+    dirty_r = 0
     for c in range(C):
-        if c_unk[c]:
-            am, h1, h0 = _gen_line_bitsets(R, col_clues[c], c1[c], c0[c])
-            if not am:
-                return None
-            cdom[c] = am
-            ch1[c] = h1
-            ch0[c] = h0
+        u = c_unk[c]
+        if not u:
+            continue
+        key = (R, tuple(col_clues[c]), c1[c], c0[c])
+        v = cache.get(key)
+        if v is None:
+            v = _gen_line_bitsets(R, col_clues[c], c1[c], c0[c])
+            cache[key] = v
+        am, h1, h0, f1, f0 = v
+        if not am:
+            return None
+        cdom[c] = am
+        ch1[c] = h1
+        ch0[c] = h0
+        n1 = f1 & u
+        n0 = f0 & u
+        if n1 or n0:
+            c_unk[c] = u ^ (n1 | n0)
+            cb = BITS[c]
+            x = n1
+            while x:
+                b = x & -x
+                x ^= b
+                r = BL[b]
+                r_unk[r] ^= cb
+                r1[r] |= cb
+                nd = rdom[r] & rh1[r][c]
+                if not nd:
+                    return None
+                rdom[r] = nd
+                dirty_r |= b
+            x = n0
+            while x:
+                b = x & -x
+                x ^= b
+                r = BL[b]
+                r_unk[r] ^= cb
+                nd = rdom[r] & rh0[r][c]
+                if not nd:
+                    return None
+                rdom[r] = nd
+                dirty_r |= b
 
     def prop(rd, cd, ru, cu, rv, dr, dc):
         while dr or dc:
             while dr:
                 rb = dr & -dr
                 dr ^= rb
-                r = rb.bit_length() - 1
+                r = BL[rb]
                 u = ru[r]
                 if not u:
                     continue
                 d = rd[r]
                 h1 = rh1[r]
                 h0 = rh0[r]
+                u_rem = u
+                rv_r = rv[r]
                 x = u
                 while x:
                     b = x & -x
                     x ^= b
-                    c = b.bit_length() - 1
+                    c = BL[b]
                     if not (d & h0[c]):
-                        ru[r] ^= b
-                        rv[r] |= b
+                        u_rem ^= b
+                        rv_r |= b
                         cu[c] ^= rb
-                        nd = cd[c] & ch1[c][r]
+                        cdc = cd[c]
+                        nd = cdc & ch1[c][r]
                         if not nd:
                             return False
-                        if nd != cd[c]:
+                        if nd != cdc:
                             cd[c] = nd
                             dc |= b
                     elif not (d & h1[c]):
-                        ru[r] ^= b
+                        u_rem ^= b
                         cu[c] ^= rb
-                        nd = cd[c] & ch0[c][r]
+                        cdc = cd[c]
+                        nd = cdc & ch0[c][r]
                         if not nd:
                             return False
-                        if nd != cd[c]:
+                        if nd != cdc:
                             cd[c] = nd
                             dc |= b
+                ru[r] = u_rem
+                rv[r] = rv_r
             while dc:
                 cb = dc & -dc
                 dc ^= cb
-                c = cb.bit_length() - 1
+                c = BL[cb]
                 u = cu[c]
                 if not u:
                     continue
                 d = cd[c]
                 h1 = ch1[c]
                 h0 = ch0[c]
+                u_rem = u
                 x = u
                 while x:
                     b = x & -x
                     x ^= b
-                    r = b.bit_length() - 1
+                    r = BL[b]
                     if not (d & h0[r]):
-                        cu[c] ^= b
+                        u_rem ^= b
                         ru[r] ^= cb
                         rv[r] |= cb
-                        nd = rd[r] & rh1[r][c]
+                        rdr = rd[r]
+                        nd = rdr & rh1[r][c]
                         if not nd:
                             return False
-                        if nd != rd[r]:
+                        if nd != rdr:
                             rd[r] = nd
                             dr |= b
                     elif not (d & h1[r]):
-                        cu[c] ^= b
+                        u_rem ^= b
                         ru[r] ^= cb
-                        nd = rd[r] & rh0[r][c]
+                        rdr = rd[r]
+                        nd = rdr & rh0[r][c]
                         if not nd:
                             return False
-                        if nd != rd[r]:
+                        if nd != rdr:
                             rd[r] = nd
                             dr |= b
+                cu[c] = u_rem
         return True
 
     r_val = r1
-    if not prop(rdom, cdom, r_unk, c_unk, r_val, full_c, full_r):
-        return None
+    if dirty_r:
+        if not prop(rdom, cdom, r_unk, c_unk, r_val, dirty_r, 0):
+            return None
 
     stack = [(rdom, cdom, r_unk, c_unk, r_val)]
     while stack:
